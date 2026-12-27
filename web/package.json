@@ -1,0 +1,14 @@
+{
+  "name": "softqira-gym-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild app-source.mjs --bundle --minify --format=esm --platform=browser --target=es2022 --outfile=app.js"
+  },
+  "dependencies": {
+    "@neon/auth": "0.10.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}
