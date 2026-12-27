@@ -6,12 +6,15 @@ Mobile-first, multi-gym management platform. Each gym has an isolated workspace;
 - [x] Verify GitHub repository
 - [x] Provision dedicated Neon project and managed Auth
 - [x] Core database schema and cross-workspace reference tests
-- [ ] End-to-end authenticated API tenant isolation tests
-- [ ] Sign-up, email verification, login and session recovery
-- [ ] Gym onboarding, owner dashboard, branches and staff permissions
-- [ ] Membership plans, registration, renewals and payment ledger
-- [ ] QR check-in, attendance, trainers and class bookings
-- [ ] Member portal, workout plans and progress history
+- [x] Authenticated API tenant isolation tests (QA)
+- [x] QA signup, sign-in, session recovery and sign-out
+- [ ] Verify real email OTP delivery
+- [x] Gym onboarding, owner dashboard, branches, staff invitations and permissions (QA)
+- [x] Membership plans, registration, renewals and manual payment ledger (QA)
+- [x] One-time QR generation, redemption, replay denial, manual attendance, class capacity (QA)
+- [ ] Physical phone camera scanner test and trainer schedule overlap checks
+- [x] Member invitation, membership, attendance and class portal (QA)
+- [ ] Workout plans and progress history
 - [ ] Opt-in notification preferences and reminders
 - [ ] Reports and audited platform admin
 - [ ] Responsive UI and accessibility
