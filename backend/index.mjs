@@ -1,0 +1,10 @@
+import {Pool} from 'pg';
+import {createRemoteJWKSet,jwtVerify} from 'jose';
+import {attachDatabasePool} from '@neon/functions';
+import {createApi} from './api.mjs';
+const pool=new Pool({connectionString:process.env.DATABASE_URL,max:3,connectionTimeoutMillis:10000,statement_timeout:10000});
+attachDatabasePool(pool);
+const jwks=createRemoteJWKSet(new URL(process.env.NEON_AUTH_JWKS_URL));
+const issuer=new URL(process.env.NEON_AUTH_BASE_URL).origin;
+const allowedOrigins=(process.env.ALLOWED_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean);
+export default createApi({pool,allowedOrigins,verify:async token=>(await jwtVerify(token,jwks,{issuer,algorithms:['EdDSA'],requiredClaims:['exp','sub']})).payload.sub});
