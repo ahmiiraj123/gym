@@ -1,7 +1,7 @@
 import api from './index.mjs';
-import html from './web/index.html';
-import styles from './web/styles.css';
-import code from './web/app.txt';
+import html from '../web/index.html';
+import styles from '../web/styles.css';
+import code from '../web/app.txt';
 const files=new Map([['/',[html,'text/html; charset=utf-8']],['/index.html',[html,'text/html; charset=utf-8']],['/styles.css',[styles,'text/css; charset=utf-8']],['/app.js',[code,'application/javascript; charset=utf-8']]]);
 export default {async fetch(req){
  const p=new URL(req.url).pathname;
