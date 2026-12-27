@@ -28,7 +28,7 @@ export function createApi({pool,verify,allowedOrigins=[]}){
  if(origin&&!allowedOrigins.includes(origin))return reply(403,{error:'Origin not allowed'});
  if(req.method==='OPTIONS')return new Response(null,{status:204,headers});
  const path=new URL(req.url).pathname.replace(/\/$/,'')||'/';
- if(req.method==='GET'&&path==='/health')return reply(200,{ok:true,service:'gym-api',version:3});
+ if(req.method==='GET'&&path==='/health')return reply(200,{ok:true,service:'gym-api',version:4});
  const auth=req.headers.get('authorization');if(!auth?.startsWith('Bearer ')||auth.length>8192)return reply(401,{error:'Sign in required'});
  let uid;try{uid=await verify(auth.slice(7));if(!idPattern.test(uid))throw Error();}catch{return reply(401,{error:'Invalid session'});}
  if(limited(uid))return reply(429,{error:'Too many requests; try again shortly'});
@@ -42,7 +42,8 @@ export function createApi({pool,verify,allowedOrigins=[]}){
  const audit=async(wid,action,id)=>db.query('INSERT INTO gym.audit_events(workspace_id,actor_user_id,action,object_id) VALUES($1,$2,$3,$4)',[wid,uid,action,id]);
  if(req.method==='GET'&&path==='/me'){
  const {rows}=await db.query('SELECT w.id,w.name,w.currency,w.timezone,u.role FROM gym.workspace_users u JOIN gym.workspaces w ON w.id=u.workspace_id WHERE u.user_id=$1 AND u.status=\'active\' AND w.archived_at IS NULL ORDER BY w.name',[uid]);
- result={user:{id:account.id,name:account.name,email:account.email},workspaces:rows};
+ const {rows:platform}=await db.query('SELECT 1 FROM gym.platform_admins WHERE user_id=$1 AND revoked_at IS NULL',[uid]);
+ result={user:{id:account.id,name:account.name,email:account.email},workspaces:rows,platformAdmin:platform.length>0};
  }else if(req.method==='GET'&&path==='/invitations'){
  const {rows}=await db.query("SELECT * FROM (SELECT i.id,w.name AS gym_name,i.role,i.expires_at,i.created_at FROM gym.staff_invitations i JOIN gym.workspaces w ON w.id=i.workspace_id WHERE i.email=lower($1) AND i.expires_at>now() AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND w.archived_at IS NULL UNION ALL SELECT i.id,w.name,'member',i.expires_at,i.created_at FROM gym.member_invitations i JOIN gym.workspaces w ON w.id=i.workspace_id WHERE i.email=lower($1) AND i.expires_at>now() AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND w.archived_at IS NULL) q ORDER BY created_at DESC LIMIT 50",[account.email]);result={items:rows};
  }else if(req.method==='POST'&&/^\/invitations\/[0-9a-f-]+\/accept$/i.test(path)){
@@ -59,6 +60,15 @@ export function createApi({pool,verify,allowedOrigins=[]}){
  const added=await db.query("INSERT INTO gym.workspace_users(workspace_id,user_id,role) VALUES($1,$2,'member') ON CONFLICT DO NOTHING RETURNING user_id",[mi.workspace_id,uid]);if(!added.rows.length)throw new HttpError(409,'You already have a workspace role');
  await db.query('UPDATE gym.members SET linked_user_id=$3 WHERE workspace_id=$1 AND id=$2',[mi.workspace_id,mi.member_id,uid]);await db.query('UPDATE gym.member_invitations SET accepted_at=now(),accepted_by=$1 WHERE id=$2',[uid,iid]);await audit(mi.workspace_id,'member.invitation_accepted',iid);result={ok:true,workspaceId:mi.workspace_id};
  }
+ }else if(path==='/platform'||path==='/platform/workspace-status'){
+ const {rows:admin}=await db.query('SELECT 1 FROM gym.platform_admins WHERE user_id=$1 AND revoked_at IS NULL FOR SHARE',[uid]);if(!admin.length)throw new HttpError(403,'Platform admin permission required');
+ if(req.method==='GET'&&path==='/platform'){
+ const {rows}=await db.query("SELECT w.id,w.name,w.currency,w.created_at,w.archived_at,(SELECT count(*) FROM gym.workspace_users u WHERE u.workspace_id=w.id AND u.status='active') AS accounts,(SELECT count(*) FROM gym.members m WHERE m.workspace_id=w.id AND m.status='active') AS members FROM gym.workspaces w ORDER BY w.created_at DESC LIMIT 200");result={workspaces:rows};
+ }else if(req.method==='POST'&&path==='/platform/workspace-status'){
+ const b=await readJson(req);if(!idPattern.test(b.workspaceId||'')||!['suspend','restore'].includes(b.action)||!validText(b.reason,300,5))throw new HttpError(400,'Workspace action and reason required');
+ const {rows:[item]}=await db.query("UPDATE gym.workspaces SET archived_at=CASE WHEN $2='suspend' THEN COALESCE(archived_at,now()) ELSE NULL END WHERE id=$1 RETURNING id,name,archived_at",[b.workspaceId,b.action]);if(!item)throw new HttpError(404,'Workspace not found');
+ await db.query('INSERT INTO gym.platform_audit(actor_user_id,workspace_id,action,reason) VALUES($1,$2,$3,$4)',[uid,b.workspaceId,'workspace.'+b.action,b.reason.trim()]);result={item};
+ }else throw new HttpError(405,'Method not allowed');
  }else if(req.method==='POST'&&path==='/workspaces'){
  const body=await readJson(req);if(!validText(body.name)||!validText(body.branchName||'Main branch'))throw new HttpError(400,'Enter a gym and branch name');
  // Transaction-scoped advisory lock prevents parallel owner-workspace abuse.
@@ -72,7 +82,7 @@ export function createApi({pool,verify,allowedOrigins=[]}){
  await db.query("INSERT INTO gym.audit_events(workspace_id,actor_user_id,action,object_id) VALUES($1,$2,'workspace.created',$1)",[workspace.id,uid]);
  result={workspace:{...workspace,role:'owner'}};status=201;
  }else {
- const m=path.match(/^\/workspaces\/([^/]+)\/(dashboard|branches|members|plans|staff|staff-invitations|staff-status|memberships|payments|checkins|member-invitations|member-home|qr-pass|qr-redeem|classes|class-booking)$/);
+ const m=path.match(/^\/workspaces\/([^/]+)\/(dashboard|branches|members|plans|staff|staff-invitations|staff-status|memberships|payments|checkins|member-invitations|member-home|qr-pass|qr-redeem|classes|class-booking|workouts|progress|preferences|trainer-assignments|reports)$/);
  if(!m||!idPattern.test(m[1]))throw new HttpError(404,'Not found');
  const wid=m[1],section=m[2];
  const {rows:[access]}=await db.query("SELECT u.role FROM gym.workspace_users u JOIN gym.workspaces w ON w.id=u.workspace_id WHERE u.workspace_id=$1 AND u.user_id=$2 AND u.status='active' AND w.archived_at IS NULL FOR SHARE OF u,w",[wid,uid]);
@@ -82,7 +92,19 @@ export function createApi({pool,verify,allowedOrigins=[]}){
  if(req.method==='GET'&&section==='member-home'){
  const {rows:memberships}=await db.query("SELECT s.id,s.starts_on::text,s.ends_on::text,s.status,p.name AS plan_name,s.agreed_price_minor,COALESCE((SELECT sum(t.amount_minor) FROM gym.payments t WHERE t.workspace_id=s.workspace_id AND t.membership_id=s.id),0) AS paid_minor FROM gym.memberships s JOIN gym.plans p ON p.workspace_id=s.workspace_id AND p.id=s.plan_id WHERE s.workspace_id=$1 AND s.member_id=$2 ORDER BY starts_on DESC LIMIT 50",[wid,member.id]);
  const {rows:branches}=await db.query('SELECT id,name,address FROM gym.branches WHERE workspace_id=$1 AND active ORDER BY name',[wid]);
- const {rows:visits}=await db.query("SELECT c.checked_in_at,c.checked_out_at,b.name AS branch_name FROM gym.checkins c JOIN gym.branches b ON b.workspace_id=c.workspace_id AND b.id=c.branch_id WHERE c.workspace_id=$1 AND c.member_id=$2 ORDER BY c.checked_in_at DESC LIMIT 50",[wid,member.id]);result={member,memberships,branches,visits};
+ const {rows:visits}=await db.query("SELECT c.checked_in_at,c.checked_out_at,b.name AS branch_name FROM gym.checkins c JOIN gym.branches b ON b.workspace_id=c.workspace_id AND b.id=c.branch_id WHERE c.workspace_id=$1 AND c.member_id=$2 ORDER BY c.checked_in_at DESC LIMIT 50",[wid,member.id]);const {rows:workouts}=await db.query("SELECT id,title,program,created_at FROM gym.workout_plans WHERE workspace_id=$1 AND member_id=$2 AND active ORDER BY created_at DESC LIMIT 50",[wid,member.id]);
+ const {rows:progress}=await db.query("SELECT id,exercise,sets,reps,load_kg,performed_on::text FROM gym.progress_logs WHERE workspace_id=$1 AND member_id=$2 ORDER BY performed_on DESC,created_at DESC LIMIT 100",[wid,member.id]);
+ const {rows:[prefs]}=await db.query('SELECT renewal_reminders,class_reminders FROM gym.notification_preferences WHERE workspace_id=$1 AND user_id=$2',[wid,uid]);
+ const preferences=prefs||{renewal_reminders:true,class_reminders:true};const notifications=[];
+ if(preferences.renewal_reminders){const {rows:[due]}=await db.query("SELECT s.ends_on::text FROM gym.memberships s JOIN gym.workspaces w ON w.id=s.workspace_id WHERE s.workspace_id=$1 AND s.member_id=$2 AND s.status='active' AND (now() AT TIME ZONE w.timezone)::date BETWEEN s.starts_on AND s.ends_on AND s.ends_on<=(now() AT TIME ZONE w.timezone)::date+7 AND NOT EXISTS(SELECT 1 FROM gym.memberships n WHERE n.workspace_id=s.workspace_id AND n.member_id=s.member_id AND n.status='active' AND n.starts_on=s.ends_on+1) ORDER BY s.ends_on LIMIT 1",[wid,member.id]);if(due)notifications.push({type:'renewal',text:'Your membership ends on '+due.ends_on+'.'});}
+ if(preferences.class_reminders){const {rows:upcoming}=await db.query("SELECT c.name,c.starts_at FROM gym.class_bookings b JOIN gym.classes c ON c.workspace_id=b.workspace_id AND c.id=b.class_id WHERE b.workspace_id=$1 AND b.member_id=$2 AND b.status='booked' AND c.cancelled_at IS NULL AND c.starts_at BETWEEN now() AND now()+interval '24 hours' ORDER BY c.starts_at LIMIT 10",[wid,member.id]);for(const c of upcoming)notifications.push({type:'class',text:'Upcoming class: '+c.name,startsAt:c.starts_at});}
+ result={member,memberships,branches,visits,workouts,progress,preferences,notifications};
+ }else if(req.method==='POST'&&section==='progress'){
+ const b=await readJson(req);if(!validText(b.exercise,100)||!int(b.sets,1,100)||!int(b.reps,1,1000)||!(b.loadKg===null||typeof b.loadKg==='number'&&Number.isFinite(b.loadKg)&&b.loadKg>=0&&b.loadKg<=2000)||!dateOk(b.performedOn))throw new HttpError(400,'Enter valid exercise details');
+ const {rows:[item]}=await db.query('INSERT INTO gym.progress_logs(workspace_id,member_id,exercise,sets,reps,load_kg,performed_on) VALUES($1,$2,$3,$4,$5,$6,$7::date) RETURNING id,exercise,sets,reps,load_kg,performed_on::text',[wid,member.id,b.exercise.trim(),b.sets,b.reps,b.loadKg,b.performedOn]);result={item};status=201;
+ }else if(req.method==='POST'&&section==='preferences'){
+ const b=await readJson(req);if(typeof b.renewalReminders!=='boolean'||typeof b.classReminders!=='boolean')throw new HttpError(400,'Invalid preference');
+ await db.query('INSERT INTO gym.notification_preferences(workspace_id,user_id,renewal_reminders,class_reminders) VALUES($1,$2,$3,$4) ON CONFLICT(workspace_id,user_id) DO UPDATE SET renewal_reminders=excluded.renewal_reminders,class_reminders=excluded.class_reminders',[wid,uid,b.renewalReminders,b.classReminders]);result={ok:true};
  }else if(req.method==='POST'&&section==='qr-pass'){
  const b=await readJson(req);if(!idPattern.test(b.branchId||''))throw new HttpError(400,'Invalid branch');
  await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[wid+':qr:'+member.id]);
@@ -104,16 +126,23 @@ export function createApi({pool,verify,allowedOrigins=[]}){
  }else throw new HttpError(403,'Member access only');
  }else{
  if(!staff(access.role))throw new HttpError(403,'Staff permission required');
+ if(['trainer-assignments','reports'].includes(section)&&!canManage(access.role))throw new HttpError(403,'Manager permission required');
  if(['staff','staff-invitations','staff-status'].includes(section)&&access.role!=='owner')throw new HttpError(403,'Owner permission required');
  if(['payments','memberships','member-invitations','qr-redeem'].includes(section)&&!canRecord(access.role))throw new HttpError(403,'Reception or manager permission required');
  if(req.method==='GET'&&section==='dashboard'){
  const {rows:[stats]}=await db.query("SELECT (SELECT count(*) FROM gym.members WHERE workspace_id=$1 AND status='active') AS members,(SELECT count(*) FROM gym.memberships WHERE workspace_id=$1 AND status='active' AND (now() AT TIME ZONE (SELECT timezone FROM gym.workspaces WHERE id=$1))::date BETWEEN starts_on AND ends_on) AS active_memberships,(SELECT count(*) FROM gym.checkins WHERE workspace_id=$1 AND checked_out_at IS NULL) AS checked_in,(SELECT count(*) FROM gym.branches WHERE workspace_id=$1 AND active) AS branches",[wid]); result={stats};
+ }else if(req.method==='GET'&&section==='workouts'){
+ if(!canManage(access.role)&&access.role!=='trainer')throw new HttpError(403,'Trainer or manager permission required');
+ const {rows}=await db.query("SELECT p.id,p.member_id,p.title,p.program,p.active,p.created_at,m.display_name FROM gym.workout_plans p JOIN gym.members m ON m.workspace_id=p.workspace_id AND m.id=p.member_id WHERE p.workspace_id=$1 AND ($2 OR EXISTS(SELECT 1 FROM gym.member_trainers t WHERE t.workspace_id=p.workspace_id AND t.member_id=p.member_id AND t.trainer_id=$3)) ORDER BY p.created_at DESC LIMIT 100",[wid,canManage(access.role),uid]);result={items:rows};
+ }else if(req.method==='GET'&&section==='reports'){
+ const {rows:[summary]}=await db.query("SELECT w.currency,(SELECT count(*) FROM gym.members m WHERE m.workspace_id=w.id AND m.status='active') AS members,(SELECT count(*) FROM gym.checkins c WHERE c.workspace_id=w.id AND c.checked_in_at>=now()-interval '30 days') AS visits_30d,(SELECT COALESCE(sum(p.amount_minor),0) FROM gym.payments p WHERE p.workspace_id=w.id AND p.received_at>=now()-interval '30 days') AS received_30d,(SELECT COALESCE(sum(GREATEST(s.agreed_price_minor-COALESCE((SELECT sum(p.amount_minor) FROM gym.payments p WHERE p.workspace_id=s.workspace_id AND p.membership_id=s.id),0),0)),0) FROM gym.memberships s WHERE s.workspace_id=w.id AND s.status<>'cancelled') AS outstanding_minor,(SELECT count(*) FROM gym.memberships s WHERE s.workspace_id=w.id AND s.status='active' AND s.ends_on BETWEEN (now() AT TIME ZONE w.timezone)::date AND (now() AT TIME ZONE w.timezone)::date+7) AS expiring_7d FROM gym.workspaces w WHERE w.id=$1",[wid]);result={summary};
  }else if(req.method==='GET'){
  const queries={branches:'SELECT id,name,address,active FROM gym.branches WHERE workspace_id=$1 ORDER BY name LIMIT 200',members:'SELECT id,branch_id,display_name,member_number,status FROM gym.members WHERE workspace_id=$1 ORDER BY created_at DESC LIMIT 100',plans:'SELECT id,name,price_minor,term_days,active FROM gym.plans WHERE workspace_id=$1 ORDER BY name LIMIT 100',
  staff:"SELECT u.user_id,u.role,u.status,a.name,a.email FROM gym.workspace_users u JOIN neon_auth.\"user\" a ON a.id=u.user_id WHERE u.workspace_id=$1 AND u.role<>'member' ORDER BY u.created_at LIMIT 100",
  'staff-invitations':"SELECT id,email,role,created_at,expires_at,accepted_at,revoked_at FROM gym.staff_invitations WHERE workspace_id=$1 ORDER BY created_at DESC LIMIT 100",
  memberships:"SELECT s.id,s.member_id,s.plan_id,s.starts_on::text,s.ends_on::text,s.agreed_price_minor,s.status,m.display_name,m.member_number,p.name AS plan_name,COALESCE((SELECT sum(amount_minor) FROM gym.payments t WHERE t.workspace_id=s.workspace_id AND t.membership_id=s.id),0) AS paid_minor FROM gym.memberships s JOIN gym.members m ON m.workspace_id=s.workspace_id AND m.id=s.member_id JOIN gym.plans p ON p.workspace_id=s.workspace_id AND p.id=s.plan_id WHERE s.workspace_id=$1 ORDER BY s.starts_on DESC,s.created_at DESC LIMIT 100",
  payments:"SELECT t.id,t.membership_id,t.amount_minor,t.method,t.reference,t.received_at,m.display_name FROM gym.payments t JOIN gym.memberships s ON s.workspace_id=t.workspace_id AND s.id=t.membership_id JOIN gym.members m ON m.workspace_id=s.workspace_id AND m.id=s.member_id WHERE t.workspace_id=$1 ORDER BY received_at DESC LIMIT 100",
+ 'trainer-assignments':"SELECT t.member_id,t.trainer_id,m.display_name,a.name AS trainer_name FROM gym.member_trainers t JOIN gym.members m ON m.workspace_id=t.workspace_id AND m.id=t.member_id JOIN neon_auth.\"user\" a ON a.id=t.trainer_id WHERE t.workspace_id=$1 ORDER BY t.assigned_at DESC LIMIT 200",
  'member-invitations':"SELECT i.id,i.member_id,i.email,i.expires_at,i.accepted_at,m.display_name FROM gym.member_invitations i JOIN gym.members m ON m.workspace_id=i.workspace_id AND m.id=i.member_id WHERE i.workspace_id=$1 ORDER BY i.created_at DESC LIMIT 100",
  classes:"SELECT c.id,c.name,c.starts_at,c.ends_at,c.capacity,c.trainer_id,b.name AS branch_name,(SELECT count(*) FROM gym.class_bookings s WHERE s.workspace_id=c.workspace_id AND s.class_id=c.id AND s.status='booked') AS booked FROM gym.classes c JOIN gym.branches b ON b.workspace_id=c.workspace_id AND b.id=c.branch_id WHERE c.workspace_id=$1 AND c.cancelled_at IS NULL ORDER BY c.starts_at DESC LIMIT 100",
  checkins:"SELECT c.id,c.member_id,c.branch_id,c.checked_in_at,c.checked_out_at,m.display_name,m.member_number,b.name AS branch_name FROM gym.checkins c JOIN gym.members m ON m.workspace_id=c.workspace_id AND m.id=c.member_id JOIN gym.branches b ON b.workspace_id=c.workspace_id AND b.id=c.branch_id WHERE c.workspace_id=$1 ORDER BY c.checked_in_at DESC LIMIT 100"};
@@ -187,8 +216,18 @@ export function createApi({pool,verify,allowedOrigins=[]}){
  if(!canManage(access.role))throw new HttpError(403,'Manager permission required');
  const b=await readJson(req);if(!validText(b.name)||!idPattern.test(b.branchId||'')||!int(b.capacity,1,250)||typeof b.startsAt!=='string'||typeof b.endsAt!=='string'||!Number.isFinite(Date.parse(b.startsAt))||!Number.isFinite(Date.parse(b.endsAt))||Date.parse(b.startsAt)<=Date.now()||Date.parse(b.endsAt)<=Date.parse(b.startsAt)||Date.parse(b.endsAt)-Date.parse(b.startsAt)>86400000)throw new HttpError(400,'Invalid class details');
  const {rows:branch}=await db.query('SELECT 1 FROM gym.branches WHERE workspace_id=$1 AND id=$2 AND active FOR SHARE',[wid,b.branchId]);if(!branch.length)throw new HttpError(404,'Branch not found');
- let trainer=null;if(b.trainerId){if(!idPattern.test(b.trainerId))throw new HttpError(400,'Invalid trainer');const {rows:t}=await db.query("SELECT user_id FROM gym.workspace_users WHERE workspace_id=$1 AND user_id=$2 AND role='trainer' AND status='active' FOR SHARE",[wid,b.trainerId]);if(!t.length)throw new HttpError(404,'Trainer unavailable');trainer=b.trainerId;}
+ let trainer=null;if(b.trainerId){if(!idPattern.test(b.trainerId))throw new HttpError(400,'Invalid trainer');const {rows:t}=await db.query("SELECT user_id FROM gym.workspace_users WHERE workspace_id=$1 AND user_id=$2 AND role='trainer' AND status='active' FOR SHARE",[wid,b.trainerId]);if(!t.length)throw new HttpError(404,'Trainer unavailable');trainer=b.trainerId;await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[wid+':class:'+trainer]);const {rows:conflict}=await db.query("SELECT 1 FROM gym.classes WHERE workspace_id=$1 AND trainer_id=$2 AND cancelled_at IS NULL AND tstzrange(starts_at,ends_at,'[)') && tstzrange($3::timestamptz,$4::timestamptz,'[)')",[wid,trainer,b.startsAt,b.endsAt]);if(conflict.length)throw new HttpError(409,'Trainer already has a class at that time');}
  const {rows:[item]}=await db.query('INSERT INTO gym.classes(workspace_id,branch_id,trainer_id,name,starts_at,ends_at,capacity) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,name,starts_at,ends_at,capacity',[wid,b.branchId,trainer,b.name.trim(),b.startsAt,b.endsAt,b.capacity]);await audit(wid,'class.created',item.id);result={item};status=201;
+ }else if(req.method==='POST'&&section==='trainer-assignments'){
+ const b=await readJson(req);if(!idPattern.test(b.memberId||'')||!idPattern.test(b.trainerId||''))throw new HttpError(400,'Member and trainer required');
+ const {rows:m}=await db.query("SELECT id FROM gym.members WHERE workspace_id=$1 AND id=$2 AND status='active' FOR SHARE",[wid,b.memberId]);const {rows:t}=await db.query("SELECT user_id FROM gym.workspace_users WHERE workspace_id=$1 AND user_id=$2 AND role='trainer' AND status='active' FOR SHARE",[wid,b.trainerId]);if(!m.length||!t.length)throw new HttpError(404,'Member or trainer unavailable');
+ await db.query('INSERT INTO gym.member_trainers(workspace_id,member_id,trainer_id,assigned_by) VALUES($1,$2,$3,$4)',[wid,b.memberId,b.trainerId,uid]);await audit(wid,'trainer.assigned',b.memberId);result={ok:true};status=201;
+ }else if(req.method==='POST'&&section==='workouts'){
+ if(!canManage(access.role)&&access.role!=='trainer')throw new HttpError(403,'Trainer or manager permission required');
+ const b=await readJson(req);if(!idPattern.test(b.memberId||'')||!validText(b.title,120)||!validText(b.program,2000))throw new HttpError(400,'Invalid workout plan');
+ const {rows:m}=await db.query("SELECT id FROM gym.members WHERE workspace_id=$1 AND id=$2 AND status='active' FOR SHARE",[wid,b.memberId]);if(!m.length)throw new HttpError(404,'Member unavailable');
+ if(!canManage(access.role)){const {rows:assignment}=await db.query('SELECT 1 FROM gym.member_trainers WHERE workspace_id=$1 AND member_id=$2 AND trainer_id=$3 FOR SHARE',[wid,b.memberId,uid]);if(!assignment.length)throw new HttpError(403,'Member not assigned to trainer');}
+ const {rows:[item]}=await db.query('INSERT INTO gym.workout_plans(workspace_id,member_id,assigned_by,title,program) VALUES($1,$2,$3,$4,$5) RETURNING id,title,program,created_at',[wid,b.memberId,uid,b.title.trim(),b.program.trim()]);await audit(wid,'workout.assigned',item.id);result={item};status=201;
  }else throw new HttpError(405,'Method not allowed');
  }
  }
