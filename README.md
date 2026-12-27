@@ -8,7 +8,7 @@ Mobile-first, multi-gym management platform. Each gym has an isolated workspace;
 - [x] Core database schema and cross-workspace reference tests
 - [x] Authenticated API tenant isolation tests (QA)
 - [x] QA signup, sign-in, session recovery and sign-out
-- [ ] Verify real email OTP delivery
+- [x] Production email OTP delivery and verified signup
 - [x] Gym onboarding, owner dashboard, branches, staff invitations and permissions (QA)
 - [x] Membership plans, registration, renewals and manual payment ledger (QA)
 - [x] One-time QR generation, redemption, replay denial, manual attendance, class capacity (QA)
@@ -23,9 +23,10 @@ Mobile-first, multi-gym management platform. Each gym has an isolated workspace;
 - [x] Responsive layouts, labelled controls and browser owner/member flows (QA)
 - [ ] Physical-device accessibility/mobile review
 - [x] Initial production deployment, live signup UI, assets, health, signed-out rejection, CORS
-- [ ] Real production verified signup, camera test and platform admin enrollment
+- [x] Real production verified signup
+- [ ] Physical camera test and platform admin enrollment
 
-Initial production release: https://br-steep-rice-bgu8a7i3-gymapi.compute.c-9.eu-central-1.aws.neon.tech/\n\nLive on Neon Free, using a small hosted frontend on the API while Cloudflare sign-in is unavailable. QA tested all listed flows using fictional accounts only. Production contains no seeded gyms, accounts, or admin roles. Email OTP is required but real email receipt is not yet tested. The production platform administrator must be linked only to the owner's verified account; no default credential or self-promotion. No payment transactions or external reminders are enabled.
+Initial production release: https://br-steep-rice-bgu8a7i3-gymapi.compute.c-9.eu-central-1.aws.neon.tech/\n\nLive on Neon Free, using a small hosted frontend on the API while Cloudflare sign-in is unavailable. QA tested all listed flows using fictional accounts only. Production has no seeded QA gyms or accounts. Email OTP delivery and verification were confirmed in a real signup. The production platform administrator will be linked only to the owner's verified account after explicit approval; no default credential or self-promotion. No payment transactions or external reminders are enabled.
 
 ## Architecture
 GitHub source; Neon Postgres and managed authentication; authenticated API; Initially served via Neon Function; Cloudflare static hosting remains the intended commercial frontend after access is available. Keep DB credentials server-side. Derive identity from verified tokens on each request; enforce workspace-scoped authorization and composite foreign keys. Private default access. Audit staff actions. Record payments without moving funds. Integrations are opt-in and must stay within free quotas.
